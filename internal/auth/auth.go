@@ -1,6 +1,9 @@
 package auth
 
 import (
+	"fmt"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/alexedwards/argon2id"
@@ -56,4 +59,28 @@ func ValidateJWT(tokenString, tokenSecret string) (uuid.UUID, error) {
 	}
 
 	return subjectUUID, nil
+}
+
+func GetBearerToken(headers http.Header) (string, error) {
+	authHeader := headers.Get("Authorization")
+	if authHeader == "" {
+		return "", fmt.Errorf("authorization header not found")
+	}
+
+	expandedAuthHeader := strings.Split(authHeader, " ")
+	if len(expandedAuthHeader) != 2 {
+		return "", fmt.Errorf("invalid auth format")
+	}
+
+	headerKey := expandedAuthHeader[0]
+	if !strings.EqualFold(headerKey, "bearer") {
+		return "", fmt.Errorf("bearer header not found")
+	}
+
+	authToken := expandedAuthHeader[1]
+	if authToken == "" {
+		return "", fmt.Errorf("bearer is missing token")
+	}
+
+	return authToken, nil
 }

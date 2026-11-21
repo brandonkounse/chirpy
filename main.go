@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode"
 
 	"github.com/brandonkounse/chirpy/internal/auth"
@@ -22,6 +23,7 @@ type apiConfig struct {
 	fileserverHits atomic.Int32
 	dbQueries      *database.Queries
 	platform       string
+	jwtSecret      string
 }
 
 func (cfg *apiConfig) addMetrics(next http.Handler) http.Handler {
@@ -83,8 +85,7 @@ func sanitizeChirp(chirp string) string {
 }
 
 type chirpRequest struct {
-	Body   string    `json:"body"`
-	UserId uuid.UUID `json:"user_id"`
+	Body string `json:"body"`
 }
 
 type chirpResponse struct {
@@ -126,9 +127,21 @@ func (cfg *apiConfig) chirps(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodPost {
+		token, err := auth.GetBearerToken(r.Header)
+		if err != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+
+		userID, err := auth.ValidateJWT(token, cfg.jwtSecret)
+		if err != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+
 		c := chirpRequest{}
 		decoder := json.NewDecoder(r.Body)
-		err := decoder.Decode(&c)
+		err = decoder.Decode(&c)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte("Something went wrong"))
@@ -143,7 +156,7 @@ func (cfg *apiConfig) chirps(w http.ResponseWriter, r *http.Request) {
 
 		c.Body = sanitizeChirp(c.Body)
 
-		chirpParams := database.CreateChirpParams{Body: c.Body, UserID: c.UserId}
+		chirpParams := database.CreateChirpParams{Body: c.Body, UserID: userID}
 		chirp, err := cfg.dbQueries.CreateChirp(r.Context(), chirpParams)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -155,7 +168,7 @@ func (cfg *apiConfig) chirps(w http.ResponseWriter, r *http.Request) {
 			CreatedAt: chirp.CreatedAt.String(),
 			UpdatedAt: chirp.UpdatedAt.String(),
 			Body:      chirp.Body,
-			UserId:    chirp.UserID,
+			UserId:    userID,
 		}
 
 		data, err := json.Marshal(res)
@@ -209,8 +222,9 @@ func (cfg *apiConfig) singleChirp(w http.ResponseWriter, r *http.Request) {
 }
 
 type userRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Email            string `json:"email"`
+	Password         string `json:"password"`
+	ExpiresInSeconds *int   `json:"expires_in_seconds"`
 }
 
 type userResponse struct {
@@ -218,6 +232,7 @@ type userResponse struct {
 	CreatedAt string    `json:"created_at"`
 	UpdatedAt string    `json:"updated_at"`
 	Email     string    `json:"email"`
+	Token     string    `json:"token"`
 }
 
 func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
@@ -283,11 +298,25 @@ func (cfg *apiConfig) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var expiration time.Duration
+	if req.ExpiresInSeconds == nil || *req.ExpiresInSeconds > 3600 {
+		expiration = time.Hour
+	} else {
+		expiration = time.Duration(*req.ExpiresInSeconds)
+	}
+
+	token, err := auth.MakeJWT(user.ID, cfg.jwtSecret, expiration)
+	if err != nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+
 	res := userResponse{
 		Id:        user.ID,
 		CreatedAt: user.CreatedAt.String(),
 		UpdatedAt: user.UpdatedAt.String(),
 		Email:     user.Email,
+		Token:     token,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -303,6 +332,7 @@ func main() {
 	}
 	dbURL := os.Getenv("DB_URL")
 	platform := os.Getenv("PLATFORM")
+	jwtSecret := os.Getenv("JWT_SECRET")
 
 	db, err := sql.Open("postgres", dbURL)
 	if err != nil {
@@ -314,6 +344,7 @@ func main() {
 	api := &apiConfig{
 		dbQueries: dbQueries,
 		platform:  platform,
+		jwtSecret: jwtSecret,
 	}
 
 	fileServer := http.StripPrefix("/app", http.FileServer(http.Dir(".")))

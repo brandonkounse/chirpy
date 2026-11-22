@@ -222,17 +222,17 @@ func (cfg *apiConfig) singleChirp(w http.ResponseWriter, r *http.Request) {
 }
 
 type userRequest struct {
-	Email            string `json:"email"`
-	Password         string `json:"password"`
-	ExpiresInSeconds *int   `json:"expires_in_seconds"`
+	Email    string `json:"email"`
+	Password string `json:"password"`
 }
 
 type userResponse struct {
-	Id        uuid.UUID `json:"id"`
-	CreatedAt string    `json:"created_at"`
-	UpdatedAt string    `json:"updated_at"`
-	Email     string    `json:"email"`
-	Token     string    `json:"token"`
+	Id           uuid.UUID `json:"id"`
+	CreatedAt    string    `json:"created_at"`
+	UpdatedAt    string    `json:"updated_at"`
+	Email        string    `json:"email"`
+	Token        string    `json:"token"`
+	RefreshToken string    `json:"refresh_token"`
 }
 
 func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
@@ -298,25 +298,32 @@ func (cfg *apiConfig) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var expiration time.Duration
-	if req.ExpiresInSeconds == nil || *req.ExpiresInSeconds > 3600 {
-		expiration = time.Hour
-	} else {
-		expiration = time.Duration(*req.ExpiresInSeconds)
-	}
-
-	token, err := auth.MakeJWT(user.ID, cfg.jwtSecret, expiration)
+	token, err := auth.MakeJWT(user.ID, cfg.jwtSecret, time.Hour)
 	if err != nil {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
 
+	refreshToken := auth.MakeRefreshToken()
+
+	refreshTokenParams := database.InsertRefreshTokenParams{
+		UserID: user.ID,
+		Token:  refreshToken,
+	}
+
+	err = cfg.dbQueries.InsertRefreshToken(r.Context(), refreshTokenParams)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+
 	res := userResponse{
-		Id:        user.ID,
-		CreatedAt: user.CreatedAt.String(),
-		UpdatedAt: user.UpdatedAt.String(),
-		Email:     user.Email,
-		Token:     token,
+		Id:           user.ID,
+		CreatedAt:    user.CreatedAt.String(),
+		UpdatedAt:    user.UpdatedAt.String(),
+		Email:        user.Email,
+		Token:        token,
+		RefreshToken: refreshToken,
 	}
 
 	w.Header().Set("Content-Type", "application/json")

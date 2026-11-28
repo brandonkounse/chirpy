@@ -185,7 +185,7 @@ func (cfg *apiConfig) chirps(w http.ResponseWriter, r *http.Request) {
 }
 
 func (cfg *apiConfig) singleChirp(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodDelete {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -203,23 +203,60 @@ func (cfg *apiConfig) singleChirp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res := chirpResponse{
-		Id:        chirp.ID,
-		CreatedAt: chirp.CreatedAt.String(),
-		UpdatedAt: chirp.UpdatedAt.String(),
-		Body:      chirp.Body,
-		UserId:    chirp.UserID,
+	if r.Method == http.MethodGet {
+		res := chirpResponse{
+			Id:        chirp.ID,
+			CreatedAt: chirp.CreatedAt.String(),
+			UpdatedAt: chirp.UpdatedAt.String(),
+			Body:      chirp.Body,
+			UserId:    chirp.UserID,
+		}
+
+		data, err := json.Marshal(res)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
 	}
 
-	data, err := json.Marshal(res)
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
+	if r.Method == http.MethodDelete {
+		token, err := auth.GetBearerToken(r.Header)
+		if err != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+
+		userID, err := auth.ValidateJWT(token, cfg.jwtSecret)
+		if err != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+
+		if userID != chirp.UserID {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+
+		deleteChirpParams := database.DeleteChirpParams{
+			UserID: userID,
+			ID:     chirp.ID,
+		}
+		err = cfg.dbQueries.DeleteChirp(r.Context(), deleteChirpParams)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
 }
 
 type userRequest struct {
@@ -474,6 +511,7 @@ func main() {
 	mux.HandleFunc("POST /api/refresh", api.refresh)
 	mux.HandleFunc("POST /api/revoke", api.revoke)
 	mux.HandleFunc("PUT /api/users", api.updateUser)
+	mux.HandleFunc("DELETE /api/chirps/{chirpID}", api.singleChirp)
 
 	server := &http.Server{
 		Addr:    ":8080",

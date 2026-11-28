@@ -25,6 +25,7 @@ type apiConfig struct {
 	dbQueries      *database.Queries
 	platform       string
 	jwtSecret      string
+	polkaKey       string
 }
 
 func (cfg *apiConfig) addMetrics(next http.Handler) http.Handler {
@@ -271,6 +272,7 @@ type userResponse struct {
 	Email        string    `json:"email"`
 	Token        string    `json:"token"`
 	RefreshToken string    `json:"refresh_token"`
+	IsChirpyRed  bool      `json:"is_chirpy_red"`
 }
 
 func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
@@ -298,10 +300,11 @@ func (cfg *apiConfig) createUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res := userResponse{
-		Id:        user.ID,
-		CreatedAt: user.CreatedAt.String(),
-		UpdatedAt: user.UpdatedAt.String(),
-		Email:     user.Email,
+		Id:          user.ID,
+		CreatedAt:   user.CreatedAt.String(),
+		UpdatedAt:   user.UpdatedAt.String(),
+		Email:       user.Email,
+		IsChirpyRed: user.IsChirpyRed.Bool,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -362,6 +365,7 @@ func (cfg *apiConfig) login(w http.ResponseWriter, r *http.Request) {
 		Email:        user.Email,
 		Token:        token,
 		RefreshToken: refreshToken,
+		IsChirpyRed:  user.IsChirpyRed.Bool,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -464,15 +468,69 @@ func (cfg *apiConfig) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res := userResponse{
-		Id:        updatedUser.ID,
-		UpdatedAt: updatedUser.UpdatedAt.String(),
-		Email:     updatedUser.Email,
+		Id:          updatedUser.ID,
+		UpdatedAt:   updatedUser.UpdatedAt.String(),
+		Email:       updatedUser.Email,
+		IsChirpyRed: updatedUser.IsChirpyRed.Bool,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	if err := json.NewEncoder(w).Encode(res); err != nil {
 		http.Error(w, "error encoding response", http.StatusInternalServerError)
+	}
+}
+
+type UserId struct {
+	UserId string `json:"user_id"`
+}
+
+type upgradeUserRequest struct {
+	Event string `json:"event"`
+	Data  UserId `json:"data"`
+}
+
+func (cfg *apiConfig) UpgradeUser(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req upgradeUserRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+
+	apiKey, err := auth.GetAPIKey(r.Header)
+	if err != nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+
+	if !strings.EqualFold(apiKey, cfg.polkaKey) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+
+	if strings.ToLower(req.Event) != "user.upgraded" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	if strings.ToLower(req.Event) == "user.upgraded" {
+		_, err := cfg.dbQueries.UpgradeUserToRed(r.Context(), uuid.MustParse(req.Data.UserId))
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 }
 
@@ -483,6 +541,7 @@ func main() {
 	dbURL := os.Getenv("DB_URL")
 	platform := os.Getenv("PLATFORM")
 	jwtSecret := os.Getenv("JWT_SECRET")
+	polkaApiKey := os.Getenv("POLKA_KEY")
 
 	db, err := sql.Open("postgres", dbURL)
 	if err != nil {
@@ -495,6 +554,7 @@ func main() {
 		dbQueries: dbQueries,
 		platform:  platform,
 		jwtSecret: jwtSecret,
+		polkaKey:  polkaApiKey,
 	}
 
 	fileServer := http.StripPrefix("/app", http.FileServer(http.Dir(".")))
@@ -512,6 +572,7 @@ func main() {
 	mux.HandleFunc("POST /api/revoke", api.revoke)
 	mux.HandleFunc("PUT /api/users", api.updateUser)
 	mux.HandleFunc("DELETE /api/chirps/{chirpID}", api.singleChirp)
+	mux.HandleFunc("POST /api/polka/webhooks", api.UpgradeUser)
 
 	server := &http.Server{
 		Addr:    ":8080",

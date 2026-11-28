@@ -87,6 +87,30 @@ func GetBearerToken(headers http.Header) (string, error) {
 	return authToken, nil
 }
 
+func GetAPIKey(headers http.Header) (string, error) {
+	authHeader := headers.Get("Authorization")
+	if authHeader == "" {
+		return "", fmt.Errorf("authorization header not found")
+	}
+
+	expandedAuthHeader := strings.Split(authHeader, " ")
+	if len(expandedAuthHeader) != 2 {
+		return "", fmt.Errorf("invalid auth format")
+	}
+
+	headerKey := expandedAuthHeader[0]
+	if !strings.EqualFold(headerKey, "ApiKey") {
+		return "", fmt.Errorf("apikey header not found")
+	}
+
+	apiKey := expandedAuthHeader[1]
+	if apiKey == "" {
+		return "", fmt.Errorf("apikey is missing token")
+	}
+
+	return apiKey, nil
+}
+
 func MakeRefreshToken() string {
 	key := make([]byte, 32)
 	_, err := rand.Read(key)

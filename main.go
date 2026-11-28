@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -121,6 +122,12 @@ func (cfg *apiConfig) chirps(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+
+		srt := r.URL.Query().Get("sort")
+		if strings.EqualFold(srt, "desc") {
+			sort.Slice(chirps, func(i, j int) bool { return chirps[i].CreatedAt.UnixNano() > chirps[j].CreatedAt.UnixNano() })
+		}
+
 		res := make([]chirpResponse, 0, len(chirps))
 		for _, chirp := range chirps {
 			res = append(res, chirpResponse{

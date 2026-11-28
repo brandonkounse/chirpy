@@ -100,12 +100,27 @@ type chirpResponse struct {
 
 func (cfg *apiConfig) chirps(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		chirps, err := cfg.dbQueries.GetChirpsByCreateTime(r.Context())
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
+		s := r.URL.Query().Get("author_id")
+		var chirps []database.Chirp
+		var err error
 
+		if s != "" {
+			chirps, err = cfg.dbQueries.GetChirpsByAuthor(r.Context(), uuid.MustParse(s))
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		} else {
+			chirps, err = cfg.dbQueries.GetChirpsByCreateTime(r.Context())
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		}
 		res := make([]chirpResponse, 0, len(chirps))
 		for _, chirp := range chirps {
 			res = append(res, chirpResponse{
